@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop TV – Winter Shop Log</title>
+<!--
+  Winter Shop Log – shop TV page (DEV 15.0). Host on GitHub Pages; show it in Yodeck as a web page.
+  Yodeck link:  https://<you>.github.io/<repo>/shop-tv/?branch=33&key=<TV key>     (Waterford: branch=105)
+  The key is NOT in this file (the repo is public): it comes from the link. Menu → Make TV key sets it.
+  Set API below to the TECH web app link (ends in /exec, no ?branch=…).
+  Read-only: the page only asks the app for the summary; it never changes anything.
+  Shop hours: asks every 5 minutes. After the Auto-stop time and on non-shop days it shows "Shop's closed"
+  and asks nothing until the next opening.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#0E1714; --card:#15241F; --line:#24423A; --ink:#EAF2EE; --mute:#A7BAB2; --faint:#7F948B; --acc:#3DDC97; --amber:#FFD98A; }
+  html, body { margin:0; height:100%; background:var(--bg); overflow:hidden; }
+  body { font-family: Inter, system-ui, sans-serif; color:var(--ink); }
+  #stage { position:absolute; left:0; top:0; width:1920px; height:1080px; transform-origin:0 0; }
+  .screen { position:absolute; inset:0; box-sizing:border-box; padding:44px 56px; display:none; flex-direction:column; gap:28px; }
+  .screen.on { display:flex; }
+  .kicker { font-size:22px; font-weight:600; letter-spacing:.12em; color:#7EE2B0; text-transform:uppercase; }
+  .h2 { margin:0; font-size:22px; font-weight:600; letter-spacing:.12em; color:var(--mute); text-transform:uppercase; }
+  .big { font-family:'Space Grotesk', sans-serif; font-weight:700; line-height:1; }
+  .card { background:var(--card); border-radius:20px; }
+  .mute { color:var(--mute); } .faint { color:var(--faint); }
+  header { display:flex; align-items:flex-end; justify-content:space-between; gap:40px; }
+  .countdown { background:var(--card); border:2px solid var(--line); border-radius:20px; padding:18px 28px; text-align:right; }
+  .bar { height:10px; background:var(--line); border-radius:99px; overflow:hidden; } .bar > div { height:100%; background:var(--acc); border-radius:99px; }
+  .tech { padding:20px 28px; display:flex; align-items:center; gap:28px; flex:1; min-height:0; max-height:170px; }
+  .pill { font-size:18px; font-weight:700; padding:5px 14px; border-radius:99px; text-transform:uppercase; }
+  .p-on { background:#1F5E43; color:#B6F0D2; } .p-wait { background:#4A3A16; color:var(--amber); } .p-lunch, .p-off { background:#24332E; color:var(--mute); }
+  .row { display:flex; justify-content:space-between; align-items:baseline; gap:16px; font-size:26px; }
+  .row span:first-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .ellip { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  footer { display:flex; justify-content:space-between; font-size:18px; color:var(--faint); }
+  .stale { color:#FFB4A8; font-weight:600; }
+  #msg { position:absolute; inset:0; display:none; align-items:center; justify-content:center; text-align:center; font-size:40px; padding:80px; box-sizing:border-box; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="msg"></div>
+  <section class="screen" id="sFloor"></section>
+  <section class="screen" id="sSeason"></section>
+  <section class="screen" id="sClosed"></section>
+</div>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbziKy7pMCx4FRjdiMhpK0gMwlFRBMNesNJ3-GDnbR82-vZOizcA5Kwf0ziazhwWeGekQA/exec?branch=33';   // e.g. https://script.google.com/macros/s/AKfy…/exec
+const ROTATE_SEC = 45;                          // floor screen, then season screen, during shop hours
+
+const prm = new URLSearchParams(location.search);
+const BRANCH = prm.get('branch') || '', KEY = prm.get('key') || '';
+let D = null, skew = 0, gotAt = 0, lastError = '', which = 0, fetchTimer = null;
+
+/* ---------- Fit 1920×1080 to any screen ---------- */
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  const st = document.getElementById('stage');
+  st.style.transform = 'scale(' + s + ')';
+  st.style.left = Math.max(0, (innerWidth - 1920 * s) / 2) + 'px';
+  st.style.top = Math.max(0, (innerHeight - 1080 * s) / 2) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+/* ---------- Helpers ---------- */
+function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function now() { return Date.now() + skew; }
+function clock(ms) { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function dayLong(ms) { return new Date(ms).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }); }
+function ymdLabel(ymd) { const p = String(ymd).split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }
+function hm(min) { const h = Math.floor(min / 60), m = min % 60; return h ? h + 'h ' + m + 'm' : m + 'm'; }
+function since(ms) { return hm(Math.max(0, Math.floor((now() - ms) / 60000))); }
+function ago(ms) {
+  const days = Math.floor((new Date(now()).setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  return days <= 0 ? 'since ' + clock(ms) : days === 1 ? 'since yesterday' : 'since ' + new Date(ms).toLocaleDateString([], { weekday: 'short' });
+}
+function show(id) { ['sFloor', 'sSeason', 'sClosed'].forEach(x => document.getElementById(x).classList.toggle('on', x === id)); document.getElementById('msg').style.display = 'none'; }
+function message(t) { ['sFloor', 'sSeason', 'sClosed'].forEach(x => document.getElementById(x).classList.remove('on')); const m = document.getElementById('msg'); m.innerHTML = t; m.style.display = 'flex'; }
+function check() { return '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#7EE2B0" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M7.5 12.5l3 3 6-6"></path></svg>'; }
+function ring(c) { return '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="2.5" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle></svg>'; }
+
+function countdownBox() {
+  if (D.daysLeft == null) return '';
+  return '<div class="countdown"><div class="big" style="font-size:72px;color:var(--acc)">' + D.daysLeft + '</div>' +
+    '<div style="font-size:22px;font-weight:600;margin-top:6px">work day' + (D.daysLeft === 1 ? '' : 's') + ' left</div>' +
+    '<div class="mute" style="font-size:18px;margin-top:2px">Shop work due ' + esc(ymdLabel(D.due)) + '</div></div>';
+}
+function footer(left) {
+  const st = lastError ? '<span class="stale">Not updated since ' + clock(gotAt + skew) + ' · trying again</span>' : 'Updated ' + clock(gotAt + skew) + ' · refreshes every ' + D.refreshMin + ' min';
+  return '<footer><span>' + left + '</span><span>' + st + '</span></footer>';
+}
+
+/* ---------- Screen 1: the shop floor now ---------- */
+function drawFloor() {
+  const techs = D.techs.slice(0, 6);
+  let h = '<header><div><div class="kicker">' + esc(D.branch) + ' shop</div><div class="big" style="font-size:64px;margin-top:6px">' + esc(dayLong(now())) + '</div></div>' +
+    '<div class="big" id="clk" style="font-size:96px;font-weight:600">' + clock(now()) + '</div>' + countdownBox() + '</header>';
+  h += '<div style="flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:32px">';
+  h += '<section style="display:flex;flex-direction:column;gap:16px;min-height:0"><h2 class="h2">On the floor</h2>';
+  h += techs.length ? techs.map(t => '<div class="card tech"><div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:14px">' +
+      '<span style="font-size:36px;font-weight:700">' + esc(t.name) + '</span><span class="pill p-' + t.kind + '">' + esc(t.label) + '</span></div>' +
+      (t.title ? '<div class="ellip" style="font-size:28px;margin-top:8px">' + esc(t.title) + '</div><div class="mute ellip" style="font-size:22px;margin-top:2px">' + esc(t.equipmentId) + (t.equipment ? ' · ' + esc(t.equipment) : '') + '</div>' : '') +
+      '</div>' + (t.since ? '<div class="big" data-since="' + t.since + '" data-kind="' + t.kind + '" style="font-weight:600;' + (t.kind === 'on' ? 'font-size:56px;color:var(--acc)' : 'font-size:36px;color:var(--mute)') + '"></div>' : '') + '</div>').join('')
+    : '<div class="card mute" style="padding:28px;font-size:28px">No techs set up for this shop.</div>';
+  if (D.chores.length) {
+    h += '<h2 class="h2" style="margin-top:8px">Today\'s chores</h2><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px">' +
+      D.chores.slice(0, 3).map(c => '<div class="card" style="padding:16px 20px;display:flex;gap:14px;align-items:flex-start;' + (c.done ? '' : 'border:2px dashed #3A5A50') + '">' +
+        (c.done ? check() : ring(c.late ? '#FFB4A8' : '#A7BAB2')) + '<div style="min-width:0"><div class="ellip" style="font-size:24px;font-weight:600">' + esc(c.title) + '</div>' +
+        '<div class="mute" style="font-size:18px">' + (c.done ? 'Done' + (c.by ? ' · ' + esc(c.by) : '') : c.late ? 'Overdue' : 'Not done yet') + '</div></div></div>').join('') + '</div>';
+  }
+  h += '</section>';
+  h += '<section class="card" style="border-radius:24px;padding:28px 32px;display:flex;flex-direction:column;gap:14px;min-height:0"><h2 class="h2">Winter inspections</h2>';
+  if (D.total) {
+    h += '<div style="display:flex;align-items:baseline;gap:16px"><span class="big" style="font-size:88px">' + D.pct + '%</span><span class="mute" style="font-size:26px">' + D.done + ' of ' + D.total + ' done</span></div>' +
+      '<div class="bar" style="height:18px"><div style="width:' + D.pct + '%"></div></div>' +
+      (D.perDay != null && D.done < D.total ? '<div class="mute" style="font-size:20px">Pace needed: ' + D.perDay + ' a day to finish by ' + esc(ymdLabel(D.due)) + '</div>' : '') +
+      '<div style="display:flex;flex-direction:column;gap:12px;margin-top:6px">' + D.groups.map(g =>
+        '<div><div class="row"><span style="font-weight:600">' + esc(g.label) + '</span><span class="big" style="font-size:26px;font-weight:600">' + g.done + '/' + g.total + '</span></div>' +
+        '<div class="bar" style="margin-top:6px"><div style="width:' + Math.round(g.done * 100 / g.total) + '%"></div></div></div>').join('') + '</div>';
+  } else h += '<div class="mute" style="font-size:26px">No winter inspections set up yet.</div>';
+  h += '</section></div>' + footer('Shop Log timers only · not the time clock');
+  document.getElementById('sFloor').innerHTML = h;
+}
+
+/* ---------- Screen 2: season countdown ---------- */
+function drawSeason() {
+  let h = '<header><div><div class="kicker">' + esc(D.branch) + ' · winter season</div><div class="big" style="font-size:64px;margin-top:6px">' +
+    (D.due ? 'Countdown to ' + esc(ymdLabel(D.due)) : 'Season progress') + '</div></div><div class="big" id="clk2" style="font-size:56px;font-weight:600;color:var(--mute)">' + clock(now()) + '</div></header>';
+  h += '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:32px">';
+  h += '<section class="card" style="border-radius:24px;padding:32px 36px;display:flex;flex-direction:column;gap:14px">' +
+    (D.daysLeft != null ? '<div class="big" style="font-size:180px;line-height:.9;color:var(--acc)">' + D.daysLeft + '</div><div style="font-size:34px;font-weight:700">work day' + (D.daysLeft === 1 ? '' : 's') + ' left</div>' +
+      '<div class="mute" style="font-size:22px">Mon–Fri to ' + esc(ymdLabel(D.due)) + ', shop holidays taken off.</div>' : '<div class="mute" style="font-size:26px">Set "Shop work due" in Settings to show the countdown.</div>') +
+    '<div class="bar" style="height:14px;margin-top:10px"><div style="width:' + D.pct + '%"></div></div><div class="mute" style="font-size:20px">Inspections done: ' + D.pct + '% (' + D.done + ' of ' + D.total + ')</div></section>';
+  h += '<section style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px">' + (D.groups.length > 6 ? D.groups.filter(g => g.key !== 'other') : D.groups).slice(0, 6).map(g => {
+    const left = g.total - g.done;
+    return '<div class="card" style="padding:22px 26px;display:flex;flex-direction:column;gap:8px"><div style="font-size:26px;font-weight:600">' + esc(g.label) + '</div>' +
+      '<div style="display:flex;align-items:baseline;gap:10px"><span class="big" style="font-size:64px">' + g.done + '</span><span class="mute" style="font-size:26px">of ' + g.total + ' done</span></div>' +
+      '<div class="bar"><div style="width:' + Math.round(g.done * 100 / g.total) + '%"></div></div><div class="mute" style="font-size:18px">' +
+      (left ? left + ' to go' + (g.inProgress ? ' · ' + g.inProgress + ' in progress' : '') : 'All done') + '</div></div>';
+  }).join('') + '</section></div>';
+  const list = (rows, empty) => rows.length ? rows.join('') : '<div class="mute" style="font-size:24px">' + empty + '</div>';
+  h += '<div style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px">' +
+    '<section class="card" style="border-radius:24px;padding:26px 32px;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:hidden"><h2 class="h2" style="color:var(--amber)">Waiting on parts · ' + D.partsCount + '</h2>' +
+      list(D.parts.slice(0, 4).map(p => '<div class="row"><span>' + esc(p.equipmentId) + ' · ' + esc(p.title) + '</span><span class="mute">' + esc(ago(p.since)) + '</span></div>'), 'Nothing waiting on parts.') +
+      (D.partsCount > 4 ? '<div class="mute" style="font-size:20px">and ' + (D.partsCount - 4) + ' more</div>' : '') + '</section>' +
+    '<section class="card" style="border-radius:24px;padding:26px 32px;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:hidden"><h2 class="h2" style="color:#7EE2B0">Finished this week · ' + D.finishedCount + '</h2>' +
+      list(D.finished.slice(0, 4).map(f => '<div class="row"><span>' + esc(f.equipmentId) + ' · ' + esc(f.title) + '</span><span class="mute">' + esc(f.by) + '</span></div>'), 'Nothing finished yet this week.') +
+      (D.finishedCount > 4 ? '<div class="mute" style="font-size:20px">and ' + (D.finishedCount - 4) + ' more</div>' : '') + '</section></div>';
+  h += footer('Shop Log · winter season');
+  document.getElementById('sSeason').innerHTML = h;
+}
+
+/* ---------- Screen 3: after hours ---------- */
+function drawClosed() {
+  const back = D.backAt ? new Date(D.backAt) : null;
+  const h = '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:48px;padding:20px 40px">' +
+    '<div><div class="kicker" style="font-size:24px">' + esc(D.branch) + ' shop</div><div class="big" style="font-size:120px;margin-top:12px">Shop\'s closed</div>' +
+    (back ? '<div class="mute" style="font-size:40px;margin-top:12px">Back ' + esc(back.toLocaleDateString([], { weekday: 'long' })) + ', ' + esc(clock(D.backAt)) + '</div>' : '') + '</div>' +
+    '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px">' +
+      '<div class="card" style="border-radius:24px;padding:32px 36px"><div class="big" style="font-size:96px;color:var(--acc)">' + (D.daysLeft != null ? D.daysLeft : '–') + '</div><div style="font-size:28px;font-weight:600;margin-top:10px">work days left</div>' +
+        (D.due ? '<div class="mute" style="font-size:20px;margin-top:4px">Shop work due ' + esc(ymdLabel(D.due)) + '</div>' : '') + '</div>' +
+      '<div class="card" style="border-radius:24px;padding:32px 36px"><div class="big" style="font-size:96px">' + D.pct + '%</div><div style="font-size:28px;font-weight:600;margin-top:10px">winter inspections done</div>' +
+        '<div class="bar" style="height:12px;margin-top:14px"><div style="width:' + D.pct + '%"></div></div></div>' +
+      '<div class="card" style="border-radius:24px;padding:32px 36px"><div class="big" style="font-size:96px">' + D.finishedToday + '</div><div style="font-size:28px;font-weight:600;margin-top:10px">finished today</div>' +
+        '<div class="mute" style="font-size:20px;margin-top:4px">' + D.finishedCount + ' this week</div></div></div>' +
+    '<div class="faint" style="font-size:20px">No updates while the shop is closed' + (D.nextOpenAt ? ' · next update ' + esc(new Date(D.nextOpenAt).toLocaleDateString([], { weekday: 'short' })) + ' ' + esc(clock(D.nextOpenAt)) : '') + '</div></div>';
+  document.getElementById('sClosed').innerHTML = h;
+}
+
+/* ---------- Drawing, rotation and ticking ---------- */
+function draw() {
+  if (!D) return;
+  if (!D.open) { drawClosed(); show('sClosed'); return; }
+  drawFloor(); drawSeason();
+  show(which === 0 ? 'sFloor' : 'sSeason');
+}
+function tick() {
+  if (!D) return;
+  document.querySelectorAll('[data-since]').forEach(el => {
+    const ms = Number(el.dataset.since);
+    el.textContent = el.dataset.kind === 'on' ? since(ms) : 'since ' + clock(ms);
+  });
+  ['clk', 'clk2'].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = clock(now()); });
+}
+setInterval(tick, 1000);
+setInterval(() => { if (D && D.open) { which = 1 - which; show(which === 0 ? 'sFloor' : 'sSeason'); } }, ROTATE_SEC * 1000);
+
+/* ---------- Asking the app ---------- */
+function schedule() {
+  clearTimeout(fetchTimer);
+  let wait = 5 * 60000;
+  if (D && D.open) wait = D.refreshMin * 60000;
+  else if (D && D.nextOpenAt) wait = Math.max(60000, D.nextOpenAt - now() + 30000);
+  if (lastError) wait = Math.min(wait, 2 * 60000);
+  fetchTimer = setTimeout(load, Math.min(wait, 6 * 3600000));   // re-check at least every 6 hours (a TV may sleep)
+}
+async function load() {
+  try {
+    const r = await fetch(API + '?view=tv&branch=' + encodeURIComponent(BRANCH) + '&key=' + encodeURIComponent(KEY), { cache: 'no-store' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'No data');
+    D = j; gotAt = Date.now(); skew = j.serverNow - gotAt; lastError = '';
+    draw(); tick();
+  } catch (e) {
+    lastError = e.message || String(e);
+    if (D) { draw(); tick(); }
+    else message('<div><div class="big" style="font-size:64px;margin-bottom:20px">Shop TV</div><div class="mute">Can\'t show the shop yet: ' + esc(lastError) + '</div>' +
+      '<div class="faint" style="font-size:26px;margin-top:20px">Trying again in 2 minutes.</div></div>');
+  }
+  schedule();
+}
+if (!BRANCH || !KEY) message('<div class="mute">This TV link is missing <b>branch</b> or <b>key</b>.<br>Ask Troy for the shop TV link.</div>');
+else if (API.indexOf('PASTE_') === 0) message('<div class="mute">The page needs the app link: set API at the top of shop-tv/index.html.</div>');
+else load();
+</script>
+</body>
+</html>

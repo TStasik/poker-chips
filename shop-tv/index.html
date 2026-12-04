@@ -49,7 +49,7 @@
   <section class="screen" id="sClosed"></section>
 </div>
 <script>
-const API = 'https://script.google.com/macros/s/AKfycbziKy7pMCx4FRjdiMhpK0gMwlFRBMNesNJ3-GDnbR82-vZOizcA5Kwf0ziazhwWeGekQA/exec';   // e.g. https://script.google.com/macros/s/AKfy…/exec
+const API = 'https://script.google.com/macros/s/AKfycby3hVqv-ZhgcQXcsExVozFC-EMJG8yd9E5gU528idJbgLE9LtUNuKLMR3WPzHOGDVSd6w/exec';   // e.g. https://script.google.com/macros/s/AKfy…/exec
 const ROTATE_SEC = 45;                          // floor screen, then season screen, during shop hours
 
 const prm = new URLSearchParams(location.search);
@@ -117,7 +117,7 @@ function drawFloor() {
   if (D.total) {
     h += '<div style="display:flex;align-items:baseline;gap:16px"><span class="big" style="font-size:88px">' + D.pct + '%</span><span class="mute" style="font-size:26px">' + D.done + ' of ' + D.total + ' done</span></div>' +
       '<div class="bar" style="height:18px"><div style="width:' + D.pct + '%"></div></div>' +
-      (D.perDay != null && D.done < D.total ? '<div class="mute" style="font-size:20px">Pace needed: ' + D.perDay + ' a day to finish by ' + esc(ymdLabel(D.due)) + '</div>' : '') +
+      (D.perDay != null && D.done < D.total ? '<div class="mute" style="font-size:20px">Pace needed: ' + (D.perDay >= 0.5 ? D.perDay + ' a day' : '1 every ' + Math.max(1, Math.round(D.daysLeft / (D.total - D.done))) + ' work days') + ' to finish by ' + esc(ymdLabel(D.due)) + '</div>' : '') +
       '<div style="display:flex;flex-direction:column;gap:12px;margin-top:6px">' + D.groups.map(g =>
         '<div><div class="row"><span style="font-weight:600">' + esc(g.label) + '</span><span class="big" style="font-size:26px;font-weight:600">' + g.done + '/' + g.total + '</span></div>' +
         '<div class="bar" style="margin-top:6px"><div style="width:' + Math.round(g.done * 100 / g.total) + '%"></div></div></div>').join('') + '</div>';

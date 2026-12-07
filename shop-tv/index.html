@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shop TV – Winter Shop Log</title>
 <!--
-  Winter Shop Log – shop TV page (DEV 15.0). Host on GitHub Pages; show it in Yodeck as a web page.
+  Winter Shop Log – shop TV page (DEV 15.0; 15.1: remembers the last answer across Yodeck reloads). Host on GitHub Pages; show it in Yodeck as a web page.
   Yodeck link:  https://<you>.github.io/<repo>/shop-tv/?branch=33&key=<TV key>     (Waterford: branch=105)
   The key is NOT in this file (the repo is public): it comes from the link. Menu → Make TV key sets it.
   Set API below to the TECH web app link (ends in /exec, no ?branch=…).
@@ -90,7 +90,8 @@ function countdownBox() {
     '<div class="mute" style="font-size:18px;margin-top:2px">Shop work due ' + esc(ymdLabel(D.due)) + '</div></div>';
 }
 function footer(left) {
-  const st = lastError ? '<span class="stale">Not updated since ' + clock(gotAt + skew) + ' · trying again</span>' : 'Updated ' + clock(gotAt + skew) + ' · refreshes every ' + D.refreshMin + ' min';
+  const at = D.dataAt || (gotAt + skew);
+  const st = lastError ? '<span class="stale">Not updated since ' + clock(at) + ' · trying again</span>' : 'Updated ' + clock(at) + ' · refreshes every ' + D.refreshMin + ' min';
   return '<footer><span>' + left + '</span><span>' + st + '</span></footer>';
 }
 
@@ -198,13 +199,38 @@ function schedule() {
   if (lastError) wait = Math.min(wait, 2 * 60000);
   fetchTimer = setTimeout(load, Math.min(wait, 6 * 3600000));   // re-check at least every 6 hours (a TV may sleep)
 }
+/*
+ * DEV 15.1: Yodeck reloads this page every time its playlist comes round (about every 2½ minutes), which
+ * used to ask the app each time. The last answer is kept in this browser; a reload uses it while it is
+ * still fresh (under the refresh time while open, until the next opening while closed) and asks nothing.
+ */
+const SAVE_KEY = 'wsltv|' + BRANCH;
+function saved() {
+  try {
+    const x = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+    if (!x || !x.data || x.key !== KEY) return null;
+    const age = Date.now() - x.at;
+    const fresh = x.data.open ? age < x.data.refreshMin * 60000 : (x.data.nextOpenAt && Date.now() + x.skew < x.data.nextOpenAt);
+    return fresh && age >= 0 ? x : null;
+  } catch (e) { return null; }
+}
+function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ at: gotAt, skew: skew, key: KEY, data: D })); } catch (e) { /* not kept: fine */ } }
+function start() {
+  const x = saved();
+  if (!x) return load();
+  D = x.data; gotAt = x.at; skew = x.skew;
+  draw(); tick();
+  clearTimeout(fetchTimer);
+  const wait = D.open ? D.refreshMin * 60000 - (Date.now() - gotAt) : D.nextOpenAt - now() + 30000;
+  fetchTimer = setTimeout(load, Math.max(30000, Math.min(wait, 6 * 3600000)));
+}
 async function load() {
   try {
     const r = await fetch(API + '?view=tv&branch=' + encodeURIComponent(BRANCH) + '&key=' + encodeURIComponent(KEY), { cache: 'no-store' });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'No data');
     D = j; gotAt = Date.now(); skew = j.serverNow - gotAt; lastError = '';
-    draw(); tick();
+    save(); draw(); tick();
   } catch (e) {
     lastError = e.message || String(e);
     if (D) { draw(); tick(); }
@@ -215,7 +241,7 @@ async function load() {
 }
 if (!BRANCH || !KEY) message('<div class="mute">This TV link is missing <b>branch</b> or <b>key</b>.<br>Ask Troy for the shop TV link.</div>');
 else if (API.indexOf('PASTE_') === 0) message('<div class="mute">The page needs the app link: set API at the top of shop-tv/index.html.</div>');
-else load();
+else start();
 </script>
 </body>
 </html>
